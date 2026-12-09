@@ -46,7 +46,7 @@ done
 
 # Check if both options are provided
 if [[ -z "${inputs}" || -z "${method}" || -z "${output}" ]]; then
-  echo "Usage: run_segment_afdb.sh -i <structure_directory> -m <merizo/unidoc/chainsaw> -o <output_directory> [-c <chopping>] [-s <increasing/decreasing>] [-w <workers>] [-b]"
+  echo "Usage: segment.sh -i <structure_directory> -m <merizo/unidoc/chainsaw> -o <output_directory> [-c <chopping>] [-s <increasing/decreasing>] [-w <workers>] [-b]"
   exit 1
 fi
 
@@ -55,26 +55,43 @@ if [[ "${sort_order}" != "increasing" && "${sort_order}" != "decreasing" ]]; the
   exit 1
 fi
 
-if [[ -n "${workers}" && ( "${method}" != "merizo" || "${batch_mode}" -ne 1 ) ]]; then
-  echo "-w requires -m merizo -b" >&2
-  exit 1
-fi
-
+extra_args=()
 case $method in
   "merizo")
+    RUN_SCRIPT="${PROG_DIR}/merizo/predict_afdb.py"
     if [[ "${batch_mode}" -eq 1 ]]; then
       RUN_SCRIPT="${PROG_DIR}/merizo/predict_afdb_batched.py"
-    else
-      RUN_SCRIPT="${PROG_DIR}/merizo/predict_afdb.py"
+      if [[ ! -f "${RUN_SCRIPT}" ]]; then
+        echo "Merizo batching (-b) requires the batched Merizo backend (PR #21)." >&2
+        exit 1
+      fi
+    elif [[ -n "${workers}" ]]; then
+      echo "Merizo worker control (-w) requires batch mode (-b)." >&2
+      exit 1
     fi
     OFFSET_RESI=0
     ;;
   "unidoc")
     RUN_SCRIPT="${PROG_DIR}/unidoc/Run_UniDoc_from_scratch_structure_afdb.py"
+    if [[ "${batch_mode}" -eq 1 ]]; then
+      echo "UniDoc uses -w for parallel execution." >&2
+      exit 1
+    fi
+    if [[ -n "${workers}" ]]; then
+      help_text=$("${py}" "${RUN_SCRIPT}" --help)
+      if [[ "${help_text}" == *--workers* ]]; then
+        extra_args+=(--workers "${workers}")
+      else
+        echo "Installed UniDoc backend runs serially. Use TED_VERSION=latest for worker support." >&2
+      fi
+    fi
     OFFSET_RESI=0
     ;;
   "chainsaw")
     RUN_SCRIPT="${PROG_DIR}/chainsaw/get_predictions.py"
+    if [[ "${batch_mode}" -eq 1 ]]; then
+      extra_args+=(--batch)
+    fi
     OFFSET_RESI=1
     ;;
   *)
@@ -82,6 +99,9 @@ case $method in
     exit 1
     ;;
 esac
+if [[ "${method}" != "unidoc" && -n "${workers}" ]]; then
+  extra_args+=(--workers "${workers}")
+fi
 
 # Run method
 output_file="${output%/}/chopping_${method}.txt"
@@ -94,11 +114,6 @@ if [ "${method}" = "merizo" ] || [ "${method}" = "unidoc" ]; then
   readlink -f "${inputs}/"*.pdb | while read -r pdb; do
     printf '%s\t%s\n' "$(awk '$1 == "ATOM" && substr($0, 13, 4) == " CA " { count++ } END { print count + 0 }' "${pdb}")" "${pdb}"
   done | sort -n$([ "${sort_order}" = "decreasing" ] && printf 'r') | cut -f2- > "${target_list}"
-
-    extra_args=()
-    if [[ -n "${workers}" ]]; then
-        extra_args+=(--workers "${workers}")
-    fi
 
     if [[ ${custom_chopping} == '' ]]; then
         ${py} "${RUN_SCRIPT}" -l "${target_list}" --out "${output_file}" "${extra_args[@]}"
